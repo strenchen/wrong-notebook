@@ -9,6 +9,7 @@ import { createLogger } from "@/lib/logger"
 import { DEFAULT_ADMIN_PASSWORD, isDefaultAdminPassword } from "@/lib/default-admin"
 import { TOO_MANY_ATTEMPTS } from "@/lib/auth-errors"
 import { getClientIp, loginAccountLimiter, loginIpLimiter } from "@/lib/rate-limit"
+import { secureAuthCookie } from "@/lib/auth-cookie"
 
 const logger = createLogger('auth');
 
@@ -33,7 +34,7 @@ export const authOptions: NextAuthOptions = {
                 path: "/",
                 // Only use secure cookies if explicitly running on HTTPS (via NEXTAUTH_URL)
                 // This enables HTTP local IP access in Docker/Production if NEXTAUTH_URL is unset
-                secure: process.env.NODE_ENV === "production" && process.env.NEXTAUTH_URL?.startsWith("https"),
+                secure: secureAuthCookie(),
             },
         },
     },
@@ -75,18 +76,21 @@ export const authOptions: NextAuthOptions = {
                     return null
                 }
 
-                // Check if user is active
-                if (!user.isActive) {
-                    logger.warn('User is disabled');
-                    throw new Error("Account is disabled")
-                }
-
+                // 先校验密码：密码错误时与普通账号一致返回 null 并计入失败限流，
+                // 不提前暴露「账号存在但已停用」，避免无密码枚举禁用账号
                 const isPasswordValid = await compare(credentials.password, user.password)
 
                 if (!isPasswordValid) {
                     logger.debug('Invalid password');
                     recordFailure();
                     return null
+                }
+
+                // 密码正确但账号已停用：明确提示，并计入失败限流防止反复探测
+                if (!user.isActive) {
+                    logger.warn('User is disabled');
+                    recordFailure();
+                    throw new Error("Account is disabled")
                 }
 
                 loginAccountLimiter.reset(accountKey);
@@ -103,8 +107,8 @@ export const authOptions: NextAuthOptions = {
             }
         })
     ],
-    // Enable debug messages in the console
-    debug: true,
+    // 仅非生产环境输出 NextAuth 调试日志
+    debug: process.env.NODE_ENV !== "production",
     logger: {
         error(code, metadata) {
             logger.error({ code, metadata }, 'NextAuth error');

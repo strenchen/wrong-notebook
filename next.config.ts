@@ -23,6 +23,15 @@ export function aiAccountExtensionPath(value = process.env.AI_ACCOUNT_EXTENSION)
   return path.startsWith('.') || path.startsWith('/') ? path : `./${path}`;
 }
 
+/**
+ * 顶栏与扩展导航插槽：构建时用环境变量 APP_SHELL_EXTENSION（相对项目根目录的文件路径）替换默认空实现，见 doc/FORK_EXTENSION_POINTS.md。
+ */
+export function appShellExtensionPath(value = process.env.APP_SHELL_EXTENSION): string {
+  const path = value?.trim();
+  if (!path) return './src/lib/app-shell-extension-default.tsx';
+  return path.startsWith('.') || path.startsWith('/') ? path : `./${path}`;
+}
+
 const nextConfig: NextConfig = {
   output: 'standalone',
   // 允许从局域网 IP 访问 dev 专用资源（如 /__nextjs_font 字体），由 allowedDevOrigins 按主机名匹配，不带协议和端口
@@ -30,9 +39,10 @@ const nextConfig: NextConfig = {
   turbopack: {
     resolveAlias: {
       '@wrong-notebook/ai-account': aiAccountExtensionPath(),
+      '@wrong-notebook/app-shell-extension': appShellExtensionPath(),
     },
   },
-  serverExternalPackages: ['@prisma/client', 'bcryptjs'],
+  serverExternalPackages: ['@prisma/client', 'bcryptjs', 'sharp'],
   // 禁止 next dev 自动向 AGENTS.md / CLAUDE.md 写入 agent-rules 段落
   agentRules: false,
   poweredByHeader: false,

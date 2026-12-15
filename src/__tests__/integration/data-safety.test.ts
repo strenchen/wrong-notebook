@@ -24,6 +24,7 @@ vi.mock('next-auth', () => ({ getServerSession: vi.fn(() => Promise.resolve(mock
 
 import { POST as BATCH_DELETE } from '@/app/api/error-items/batch-delete/route';
 import { POST as BATCH_MOVE } from '@/app/api/error-items/batch-move/route';
+import { POST as BATCH_UPDATE } from '@/app/api/error-items/batch-update/route';
 import { POST as SYSTEM_RESET } from '@/app/api/admin/system-reset/route';
 import { GET as DASHBOARD } from '@/app/api/admin/dashboard/route';
 import { GET as USER_DETAIL } from '@/app/api/admin/users/[id]/detail/route';
@@ -92,7 +93,15 @@ describe('POST /api/error-items/batch-delete', () => {
         const response = await send([mine.id, theirs.id, 'missing']);
 
         expect(response.status).toBe(200);
-        await expect(response.json()).resolves.toEqual({ deleted: 1, failed: [theirs.id, 'missing'] });
+        await expect(response.json()).resolves.toEqual({
+            deleted: 1,
+            failed: [theirs.id, 'missing'],
+            results: [
+                { id: mine.id, ok: true },
+                { id: theirs.id, ok: false },
+                { id: 'missing', ok: false },
+            ],
+        });
         expect(await database.errorItem.findUnique({ where: { id: theirs.id } })).not.toBeNull();
         expect(await database.errorItem.findUnique({ where: { id: mine.id } })).toBeNull();
     });
@@ -129,7 +138,15 @@ describe('POST /api/error-items/batch-move', () => {
         const response = await send({ ids: [mine.id, theirs.id, 'missing'], subjectId: target.id });
 
         expect(response.status).toBe(200);
-        await expect(response.json()).resolves.toEqual({ moved: 1, failed: [theirs.id, 'missing'] });
+        await expect(response.json()).resolves.toEqual({
+            moved: 1,
+            failed: [theirs.id, 'missing'],
+            results: [
+                { id: mine.id, ok: true },
+                { id: theirs.id, ok: false },
+                { id: 'missing', ok: false },
+            ],
+        });
         expect((await database.errorItem.findUnique({ where: { id: mine.id } }))?.subjectId).toBe(target.id);
         expect((await database.errorItem.findUnique({ where: { id: theirs.id } }))?.subjectId).toBe(null);
     });
@@ -152,6 +169,126 @@ describe('POST /api/error-items/batch-move', () => {
         expect((await send({ ids: [], subjectId: target.id })).status).toBe(400);
         expect((await send({ ids: ['a'] })).status).toBe(400);
         expect((await send({ ids: Array.from({ length: 101 }, (_, i) => `id-${i}`), subjectId: target.id })).status).toBe(400);
+    });
+});
+
+describe('POST /api/error-items/batch-update', () => {
+    const send = (body: unknown) => BATCH_UPDATE(new Request('http://localhost/api/error-items/batch-update', json(body)));
+
+    it('未登录时拒绝，不修改任何错题', async () => {
+        const item = await createItem(alice.id);
+
+        expect((await send({ ids: [item.id], source: '期中卷' })).status).toBe(401);
+        const unchanged = await database.errorItem.findUnique({ where: { id: item.id } });
+        expect(unchanged?.source).toBe(null);
+    });
+
+    it('只更新自己的来源与年级，其他用户的和不存在的 ID 列为失败', async () => {
+        const mine = await createItem(alice.id);
+        const theirs = await createItem(bob.id);
+        signInAs(alice);
+
+        const response = await send({ ids: [mine.id, theirs.id, 'missing'], source: '期中卷', gradeSemester: '初二上' });
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({
+            updated: 1,
+            failed: [theirs.id, 'missing'],
+            results: [
+                { id: mine.id, ok: true },
+                { id: theirs.id, ok: false },
+                { id: 'missing', ok: false },
+            ],
+        });
+        const updated = await database.errorItem.findUnique({ where: { id: mine.id } });
+        expect(updated).toMatchObject({ source: '期中卷', gradeSemester: '初二上' });
+        const untouched = await database.errorItem.findUnique({ where: { id: theirs.id } });
+        expect(untouched).toMatchObject({ source: null, gradeSemester: null });
+    });
+
+    it('只提交来源时保留已有年级，只提交年级时保留已有来源', async () => {
+        const item = await createItem(alice.id);
+        await database.errorItem.update({ where: { id: item.id }, data: { source: '旧来源', gradeSemester: '初三下' } });
+        signInAs(alice);
+
+        expect((await send({ ids: [item.id], source: '新来源' })).status).toBe(200);
+        expect(await database.errorItem.findUnique({ where: { id: item.id } })).toMatchObject({
+            source: '新来源',
+            gradeSemester: '初三下',
+        });
+
+        expect((await send({ ids: [item.id], gradeSemester: '高一上' })).status).toBe(200);
+        expect(await database.errorItem.findUnique({ where: { id: item.id } })).toMatchObject({
+            source: '新来源',
+            gradeSemester: '高一上',
+        });
+    });
+
+    it('空来源与空年级可清空字段', async () => {
+        const item = await createItem(alice.id);
+        await database.errorItem.update({ where: { id: item.id }, data: { source: '期中卷', gradeSemester: '初二上' } });
+        signInAs(alice);
+
+        expect((await send({ ids: [item.id], source: null, gradeSemester: null })).status).toBe(200);
+        expect(await database.errorItem.findUnique({ where: { id: item.id } })).toMatchObject({
+            source: null,
+            gradeSemester: null,
+        });
+    });
+
+    it('批量替换知识点标签，并按单题事务写入', async () => {
+        const notebook = await createNotebook(alice.id, '数学', 'math');
+        const mine = await createItem(alice.id, notebook.id);
+        const other = await createItem(alice.id, notebook.id);
+        signInAs(alice);
+
+        const response = await send({ ids: [mine.id, other.id], knowledgePoints: ['一元二次方程', '判别式'] });
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({
+            updated: 2,
+            failed: [],
+            results: [
+                { id: mine.id, ok: true },
+                { id: other.id, ok: true },
+            ],
+        });
+        for (const id of [mine.id, other.id]) {
+            const item = await database.errorItem.findUnique({ where: { id }, include: { tags: true } });
+            expect(item?.tags.map((tag) => tag.name)).toEqual(['一元二次方程', '判别式']);
+        }
+    });
+
+    it('空标签数组清空所选错题的标签，非本人错题列为失败', async () => {
+        const notebook = await createNotebook(alice.id, '数学', 'math');
+        const mine = await createItem(alice.id, notebook.id);
+        // 无错题本的外人错题：不属于当前账号可写范围
+        const theirs = await createItem(bob.id);
+        const tag = await database.knowledgeTag.create({ data: { name: '旧标签', subject: 'math', userId: alice.id } });
+        await database.errorItem.update({ where: { id: mine.id }, data: { tags: { connect: [{ id: tag.id }] } } });
+        signInAs(alice);
+
+        const response = await send({ ids: [mine.id, theirs.id], knowledgePoints: [] });
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({
+            updated: 1,
+            failed: [theirs.id],
+            results: [
+                { id: mine.id, ok: true },
+                { id: theirs.id, ok: false },
+            ],
+        });
+        const cleared = await database.errorItem.findUnique({ where: { id: mine.id }, include: { tags: true } });
+        expect(cleared?.tags).toEqual([]);
+    });
+
+    it('拒绝空列表、超过 100 条和未指定任何字段', async () => {
+        signInAs(alice);
+
+        expect((await send({ ids: [], source: '期中卷' })).status).toBe(400);
+        expect((await send({ ids: ['a'] })).status).toBe(400);
+        expect((await send({ ids: Array.from({ length: 101 }, (_, i) => `id-${i}`), source: '期中卷' })).status).toBe(400);
     });
 });
 
@@ -191,6 +328,8 @@ describe('POST /api/admin/system-reset', () => {
         await database.aiCompletion.create({
             data: { userId: admin.id, kind: 'analyze', task: 'analyze', provider: 'test', durationMs: 1, status: 'succeeded' },
         });
+        await database.aiDailyUsage.create({ data: { userId: admin.id, day: '2026-12-03', count: 2 } });
+        await database.customQuestionType.create({ data: { userId: admin.id, key: 'custom_1', nameZh: '看图说话' } });
         await database.knowledgeTag.create({ data: { name: '系统标签', subject: 'math', isSystem: true } });
         await database.knowledgeTag.create({ data: { name: '自定义', subject: 'math', userId: alice.id } });
         signInAs(admin, 'admin');
@@ -206,6 +345,8 @@ describe('POST /api/admin/system-reset', () => {
         expect(await database.importBatch.count()).toBe(0);
         expect(await database.aiUsage.count()).toBe(0);
         expect(await database.aiCompletion.count()).toBe(0);
+        expect(await database.aiDailyUsage.count()).toBe(0);
+        expect(await database.customQuestionType.count()).toBe(0);
         expect(await database.subject.count()).toBe(0);
         expect((await database.user.findMany()).map((u) => u.email)).toEqual(['admin@example.com']);
         expect((await database.knowledgeTag.findMany()).map((t) => t.name)).toEqual(['系统标签']);

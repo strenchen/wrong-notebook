@@ -47,6 +47,7 @@ FROM ci AS builder
 ENV NEXT_TELEMETRY_DISABLED=1
 # 构建时替换 AI 账户实现（相对项目根目录的文件路径，见 doc/FORK_EXTENSION_POINTS.md），留空使用默认实现
 ARG AI_ACCOUNT_EXTENSION=
+ARG APP_SHELL_EXTENSION=
 
 # 挂载 .next/cache 避免将构建缓存写入镜像层；清理 standalone 中被文件追踪带入的源码与重复的 Prisma 副本
 RUN --mount=type=cache,target=/app/.next/cache \
@@ -78,22 +79,26 @@ ENV WN_PLATFORM=docker
 RUN apk add --no-cache su-exec openssl \
     && addgroup --system --gid 1001 nodejs \
     && adduser --system --uid 1001 nextjs \
-    && mkdir -p /app/data \
-    && chown -R nextjs:nodejs /app/data
+    && mkdir -p /app/data /app/config \
+    && chown -R nextjs:nodejs /app/data /app/config
 
-# Copy Prisma CLI and engine files from deps (cached across source changes)
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules/prisma ./node_modules/prisma
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules/@prisma ./node_modules/@prisma
+# Copy Prisma CLI and engine files from deps, pruning duplicates in the same layer so removed
+# engines do not stay in the image; keep one platform query engine plus schema engine for migrations.
+COPY scripts/package/prune-prisma.mjs ./prune-prisma.mjs
+RUN --mount=type=bind,from=deps,source=/app/node_modules,target=/tmp/deps \
+    mkdir -p /app/node_modules \
+    && cp -R /tmp/deps/.prisma /tmp/deps/prisma /tmp/deps/@prisma /app/node_modules/ \
+    && node ./prune-prisma.mjs /app/node_modules \
+    && rm -f ./prune-prisma.mjs \
+    && chown -R nextjs:nodejs /app/node_modules/.prisma /app/node_modules/prisma /app/node_modules/@prisma
 
 # Copy Prisma schema, migrations, pre-seeded database and runtime scripts from db-builder
 COPY --from=db-builder --chown=nextjs:nodejs /app/prisma ./prisma
 COPY --from=db-builder --chown=nextjs:nodejs /app/dist-scripts ./dist-scripts
 COPY --from=db-builder --chown=nextjs:nodejs /app/scripts/seed-admin.js ./dist-scripts/scripts/seed-admin.js
 
-# Copy static assets, config and entrypoint scripts
+# Copy static assets and entrypoint scripts; /app/config 由运行时挂载，构建时只留空目录
 COPY public ./public
-COPY --chown=nextjs:nodejs config ./config
 COPY --chown=nextjs:nodejs --chmod=755 docker-entrypoint.sh ./
 COPY --chown=nextjs:nodejs https-server.js ./
 
@@ -113,7 +118,7 @@ LABEL org.opencontainers.image.source="https://github.com/margrop/wrong-notebook
 EXPOSE 3000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=4 \
-  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(async r=>{if(!r.ok||(await r.json()).status!=='ok')process.exit(1)}).catch(()=>process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/api/health').then(async r=>{if(!r.ok||(await r.json()).status!=='ok')process.exit(1);process.exit(0)}).catch(()=>process.exit(1))"
 
 # Use entrypoint script to handle DB initialization
 ENTRYPOINT ["./docker-entrypoint.sh"]

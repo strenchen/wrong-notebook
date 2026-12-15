@@ -54,6 +54,15 @@ function makeRequest(url: string): Request {
     return new Request(url);
 }
 
+/** 统计查询的可读错题条件：自有或已接受共享错题本 */
+const ACCESS_WHERE = {
+    OR: [
+        { userId: 'user-123', subjectId: null },
+        { subject: { userId: 'user-123' } },
+        { subject: { shares: { some: { memberId: 'user-123', status: 'active' } } } },
+    ],
+};
+
 describe('/api/analytics', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -107,6 +116,38 @@ describe('/api/analytics', () => {
             expect(data.range).toBe('6m');
             expect(data.granularity).toBe('month');
             expect(data.activityData).toHaveLength(6);
+        });
+
+        it('分批收集新增与掌握时间时使用主键游标，不再使用 OFFSET', async () => {
+            mocks.mockPrismaErrorItem.findFirst.mockResolvedValue(null);
+            mocks.mockPrismaErrorItem.count.mockResolvedValue(0);
+            mocks.mockPrismaErrorItem.groupBy.mockResolvedValue([]);
+            mocks.mockPrismaSubject.findMany.mockResolvedValue([]);
+            const batch = Array.from({ length: 500 }, (_, i) => ({
+                id: `e${String(i).padStart(4, '0')}`,
+                createdAt: new Date(),
+                masteryEvaluatedAt: new Date(),
+            }));
+            let createdCalls = 0;
+            let masteredCalls = 0;
+            mocks.mockPrismaErrorItem.findMany.mockImplementation(async (args: { select: Record<string, unknown> }) => {
+                if (args.select.masteryEvaluatedAt) {
+                    masteredCalls += 1;
+                    return masteredCalls === 1 ? batch : [batch[batch.length - 1]];
+                }
+                createdCalls += 1;
+                return createdCalls === 1 ? batch : [batch[batch.length - 1]];
+            });
+
+            const response = await GET(makeRequest('http://localhost/api/analytics'));
+            expect(response.status).toBe(200);
+
+            const scans = mocks.mockPrismaErrorItem.findMany.mock.calls;
+            expect(scans).toHaveLength(4);
+            for (const [args] of scans) {
+                if (args.cursor) expect(args).toMatchObject({ cursor: { id: 'e0499' }, skip: 1 });
+                else expect(args).not.toHaveProperty('skip');
+            }
         });
 
         it('支持 range=all 参数', async () => {
@@ -210,7 +251,7 @@ describe('/api/analytics', () => {
             expect(mocks.mockPrismaErrorItem.count).toHaveBeenCalledWith({
                 where: {
                     AND: [
-                        { userId: 'user-123', subjectId: 'sub-1', createdAt: { gte: expect.any(Date) } },
+                        { ...ACCESS_WHERE, subjectId: 'sub-1', createdAt: { gte: expect.any(Date) } },
                         expect.any(Object),
                     ],
                 },
@@ -232,7 +273,7 @@ describe('/api/analytics', () => {
                 // 验证 7 天范围的查询条件
                 expect(mocks.mockPrismaErrorItem.findMany).toHaveBeenCalledWith(expect.objectContaining({
                     where: {
-                        userId: 'user-123',
+                        ...ACCESS_WHERE,
                         createdAt: { gte: new Date('2026-10-12T16:00:00Z') },
                     },
                     select: { id: true, createdAt: true },
@@ -311,7 +352,7 @@ describe('/api/analytics', () => {
 
             expect(mocks.mockPrismaErrorItem.groupBy).toHaveBeenCalledWith({
                 by: ['subjectId'],
-                where: { userId: 'user-123', createdAt: { gte: expect.any(Date) } },
+                where: { ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } },
                 _count: { id: true },
             });
         });
@@ -422,12 +463,12 @@ describe('/api/analytics', () => {
             expect(mocks.mockPrismaErrorItem.count).toHaveBeenCalledTimes(4);
             // newCount 查询条件：practiceRecords none
             expect(mocks.mockPrismaErrorItem.count).toHaveBeenCalledWith({
-                where: { AND: [{ userId: 'user-123', createdAt: { gte: expect.any(Date) } }, { practiceRecords: { none: { result: { not: null } } } }] },
+                where: { AND: [{ ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } }, { practiceRecords: { none: { result: { not: null } } } }] },
             });
             // reviewingCount 查询条件：有记录但掌握概率低于阈值或为 null
             expect(mocks.mockPrismaErrorItem.count).toHaveBeenCalledWith({
                 where: {
-                    AND: [{ userId: 'user-123', createdAt: { gte: expect.any(Date) } }, {
+                    AND: [{ ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } }, {
                         practiceRecords: { some: { result: { not: null } } },
                         OR: [{ masteryProbability: null }, { masteryProbability: { lt: 0.5 } }],
                     }],
@@ -436,7 +477,7 @@ describe('/api/analytics', () => {
             // masteredCount 查询条件：有记录且掌握概率达到阈值
             expect(mocks.mockPrismaErrorItem.count).toHaveBeenCalledWith({
                 where: {
-                    AND: [{ userId: 'user-123', createdAt: { gte: expect.any(Date) } }, {
+                    AND: [{ ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } }, {
                         practiceRecords: { some: { result: { not: null } } },
                         masteryProbability: { gte: 0.5 },
                     }],
@@ -591,7 +632,7 @@ describe('/api/analytics', () => {
             expect(mocks.mockPrismaErrorItem.findMany).toHaveBeenCalledTimes(2);
             expect(mocks.mockPrismaErrorItem.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
                 where: {
-                    userId: 'user-123',
+                    ...ACCESS_WHERE,
                     subjectId: 'sub-1',
                     masteryEvaluatedAt: { gte: expect.any(Date) },
                     AND: [{
@@ -753,7 +794,7 @@ describe('/api/analytics', () => {
                 by: ['difficultyStars'],
                 where: {
                     AND: [
-                        { userId: 'user-123', createdAt: { gte: expect.any(Date) } },
+                        { ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } },
                         { practiceRecords: { some: { result: { not: null } } }, masteryProbability: { gte: 0.5 } },
                     ],
                 },
@@ -779,7 +820,7 @@ describe('/api/analytics', () => {
 
             expect(mocks.mockPrismaErrorItem.groupBy).toHaveBeenCalledWith({
                 by: ['difficultyStars'],
-                where: { userId: 'user-123', createdAt: { gte: expect.any(Date) } },
+                where: { ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } },
                 _count: { id: true },
             });
         });
@@ -828,7 +869,7 @@ describe('/api/analytics', () => {
 
             expect(mocks.mockPrismaErrorItem.groupBy).toHaveBeenCalledWith({
                 by: ['mistakeStatus'],
-                where: { userId: 'user-123', createdAt: { gte: expect.any(Date) } },
+                where: { ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } },
                 _count: { id: true },
             });
         });
@@ -904,7 +945,7 @@ describe('/api/analytics', () => {
 
             expect(mocks.mockPrismaErrorItem.groupBy).toHaveBeenCalledWith({
                 by: ['errorType'],
-                where: { userId: 'user-123', createdAt: { gte: expect.any(Date) } },
+                where: { ...ACCESS_WHERE, createdAt: { gte: expect.any(Date) } },
                 _count: { id: true },
             });
         });

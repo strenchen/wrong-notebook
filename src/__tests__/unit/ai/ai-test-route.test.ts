@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mocks = vi.hoisted(() => ({
     getServerSession: vi.fn(),
     analyzeImage: vi.fn(),
+    generateSimilarQuestion: vi.fn(),
     withAccessToken: vi.fn(),
     userFindUnique: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock('@/lib/ai/anthropic-provider', () => ({
     DEFAULT_ANTHROPIC_MODEL: 'claude-sonnet-5-5',
     AnthropicProvider: class {
         analyzeImage = mocks.analyzeImage;
+        generateSimilarQuestion = mocks.generateSimilarQuestion;
         observeCompletions = vi.fn();
     },
 }));
@@ -72,7 +74,7 @@ describe('POST /api/ai/test', () => {
         const data = await response.json();
 
         expect(response.status).toBe(200);
-        expect(data).toMatchObject({ success: true, visionSupport: true, modelInfo: 'MiniMax-M3.1-Flash' });
+        expect(data).toMatchObject({ success: true, visionSupport: true, modelInfo: 'DeepSeek-Flash' });
     });
 
     it('MiniMax Code 国际站不需要 apiKey，使用国际站登录凭据', async () => {
@@ -83,8 +85,19 @@ describe('POST /api/ai/test', () => {
 
         const data = await (await POST(makeRequest({ provider: 'minimax-code-global' }))).json();
 
-        expect(data).toMatchObject({ success: true, visionSupport: true, modelInfo: 'MiniMax-M3.1-Flash' });
+        expect(data).toMatchObject({ success: true, visionSupport: true, modelInfo: 'DeepSeek-Flash' });
         expect(mocks.withAccessToken.mock.calls[0][0]).toBe('global');
+    });
+
+    it('模型不存在时按 AI_NOT_FOUND 直接报错，不再误报视觉不支持或继续文本测试', async () => {
+        mocks.getServerSession.mockResolvedValue({ user: { id: 'a1', email: 'admin@localhost', role: 'admin' }, expires: '2099-01-01' });
+        mocks.userFindUnique.mockResolvedValue({ id: 'a1', role: 'admin' });
+        mocks.analyzeImage.mockRejectedValue(new Error('AI_NOT_FOUND: model does not exist'));
+
+        const data = await (await POST(makeRequest({ provider: 'anthropic', apiKey: 'k' }))).json();
+
+        expect(data).toMatchObject({ success: false, visionError: 'AI_NOT_FOUND', textError: 'AI_NOT_FOUND' });
+        expect(mocks.generateSimilarQuestion).not.toHaveBeenCalled();
     });
 
     it('MiniMax Code 未登录时返回 AI_AUTH_ERROR', async () => {

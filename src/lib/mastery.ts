@@ -1,5 +1,6 @@
+import "server-only";
+
 import { prisma } from "@/lib/prisma";
-import { getAIService } from "@/lib/ai";
 import { createLogger } from "@/lib/logger";
 import { DEFAULT_MASTERY_THRESHOLD, isMastered, masteryLevelOf, masteryStatusWhere } from "@/lib/mastery-status";
 import type { MasteryStatus } from "@/lib/mastery-status";
@@ -66,7 +67,7 @@ export function syncMasteryLevels(client: Prisma.TransactionClient, userId: stri
 }
 
 /**
- * 重新评估一道错题的掌握概率：优先调用 AI，失败时使用规则公式兜底
+ * 重新评估一道错题的掌握概率：按练习历史（对错、难度、时间衰减）使用规则公式计算，避免每题额外调用 AI
  */
 export async function evaluateErrorItemMastery(errorItemId: string): Promise<void> {
     const item = await prisma.errorItem.findUnique({
@@ -76,12 +77,20 @@ export async function evaluateErrorItemMastery(errorItemId: string): Promise<voi
             userId: true,
             questionText: true,
             mistakeStatus: true,
+            subjectId: true,
+            subject: {
+                select: {
+                    userId: true,
+                    // 仅 active edit 成员有权改写错题本内错题的掌握度；只读与已移除成员的历史记录不参与计算
+                    shares: { where: { status: 'active', role: 'edit' }, select: { memberId: true } },
+                },
+            },
             user: { select: { masteryThreshold: true, aiDataConsentAt: true } },
             tags: { select: { name: true } },
             practiceRecords: {
                 where: { result: { not: null } },
                 orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-                select: { result: true, difficulty: true, source: true, createdAt: true },
+                select: { userId: true, result: true, difficulty: true, source: true, createdAt: true },
             },
         },
     });
@@ -89,8 +98,13 @@ export async function evaluateErrorItemMastery(errorItemId: string): Promise<voi
         return;
     }
 
+    // 无错题本的旧数据按创建者；有错题本时按错题本所有者与可编辑成员，排除只读/已移除成员的记录
+    const writableUserIds = item.subjectId && item.subject
+        ? new Set([item.subject.userId, ...item.subject.shares.map((share) => share.memberId)])
+        : new Set([item.userId]);
+
     const history: MasteryHistoryEntry[] = item.practiceRecords
-        .filter((record) => isPracticeResult(record.result))
+        .filter((record) => writableUserIds.has(record.userId) && isPracticeResult(record.result))
         .map((record) => ({
             date: record.createdAt.toISOString(),
             difficulty: record.difficulty,
@@ -108,29 +122,10 @@ export async function evaluateErrorItemMastery(errorItemId: string): Promise<voi
     }
 
     const evaluatedAt = new Date();
-    let probability = ruleProbability;
-    let reason = '';
-    let source: 'ai' | 'rule' = 'rule';
-    try {
-        // 用户未同意 AI 数据授权时不把题目发给 AI，直接按规则估算
-        if (!item.user?.aiDataConsentAt) throw new Error('AI_CONSENT_REQUIRED');
-        const ai = await getAIService({ userId: item.userId, kind: 'mastery' });
-        const result = await ai.evaluateMastery({
-            questionText: item.questionText || '',
-            knowledgePoints: item.tags.map((tag) => tag.name),
-            mistakeStatus: item.mistakeStatus,
-            history,
-            ruleProbability,
-            evaluatedAt: evaluatedAt.toISOString(),
-        });
-        probability = result.probability;
-        reason = result.reason;
-        source = 'ai';
-    } catch (error) {
-        logger.warn({ errorItemId, error: error instanceof Error ? error.message : String(error) }, 'AI mastery evaluation failed, using rule estimate');
-        const correct = history.filter((entry) => entry.result === 'correct').length;
-        reason = `共练习 ${history.length} 次，做对 ${correct} 次（规则估算）`;
-    }
+    const probability = ruleProbability;
+    const correct = history.filter((entry) => entry.result === 'correct').length;
+    const reason = `共练习 ${history.length} 次，做对 ${correct} 次（规则估算）`;
+    const source = 'rule' as const;
 
     await prisma.errorItem.update({
         where: { id: item.id },

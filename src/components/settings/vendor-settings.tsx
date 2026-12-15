@@ -8,6 +8,7 @@ import { FieldLabel } from "@/components/settings/field-label";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { VENDOR_PRESETS } from "@/lib/ai/vendor-presets";
 import type { VendorConfig, VendorPreset, VendorProviderId } from "@/lib/ai/vendor-presets";
+import type { ThinkingLevel } from "@/lib/ai/thinking-level";
 
 interface VendorSettingsProps {
     provider: VendorProviderId;
@@ -20,16 +21,20 @@ export function VendorSettings({ provider, value, onChange }: VendorSettingsProp
     const { t } = useLanguage();
     const preset: VendorPreset = VENDOR_PRESETS[provider];
     const update = (key: keyof VendorConfig, next: string) => onChange({ ...value, [key]: next });
+    const updateThinkingLevel = (level: ThinkingLevel | undefined) => onChange({ ...value, thinkingLevel: level });
     // 各渠道特有的地址说明
     const baseUrlHints: Partial<Record<VendorProviderId, string>> = {
         qwen: t.settings?.ai?.qwenBaseUrlHint,
         stepfun: t.settings?.ai?.stepfunBaseUrlHint,
+        mimo: t.settings?.ai?.mimoBaseUrlHint,
+        hunyuan: t.settings?.ai?.hunyuanBaseUrlHint,
         volcengine: t.settings?.ai?.volcengineBaseUrlHint,
         "volcengine-agent": t.settings?.ai?.volcengineAgentBaseUrlHint,
         "volcengine-coding": t.settings?.ai?.volcengineCodingBaseUrlHint,
         siliconflow: t.settings?.ai?.siliconflowBaseUrlHint,
         "siliconflow-global": t.settings?.ai?.siliconflowGlobalBaseUrlHint,
         "openai-responses": t.settings?.ai?.openaiResponsesBaseUrlHint,
+        openrouter: t.settings?.ai?.openrouterBaseUrlHint,
     };
     // 免费额度说明：火山引擎新用户免费试用、硅基流动免费模型与体验赠金
     const freeNotices: Partial<Record<VendorProviderId, { title: string; body: string }>> = {
@@ -74,6 +79,8 @@ export function VendorSettings({ provider, value, onChange }: VendorSettingsProp
                 baseUrl={value?.baseUrl}
                 currentModel={value?.model || preset.model}
                 onModelChange={(model) => update("model", model)}
+                thinkingLevel={value?.thinkingLevel}
+                onThinkingLevelChange={updateThinkingLevel}
                 docsHref={preset.docs.models}
             />
         </div>

@@ -1,20 +1,39 @@
 import { z } from "zod";
 import { MIN_PAGE_SIZE, MAX_PAGE_SIZE } from "@/lib/constants/pagination";
 import { isValidFigureAlign, isValidFigureScale } from "@/lib/figure-scale";
+import { MAX_SUB_QUESTIONS, SubQuestionSchema } from "@/lib/question/sub-questions";
+import { MAX_GEOGEBRA_COMMANDS_LENGTH } from "@/lib/question/input-limits";
+
+/** 单题标签数量与单个标签长度上限（与批量更新一致） */
+export const MAX_ERROR_ITEM_TAGS = 50;
+export const MAX_ERROR_ITEM_TAG_LENGTH = 200;
+/** 字符串形式的标签 JSON 原始长度上限，避免超大载荷进入解析 */
+export const MAX_ERROR_ITEM_TAGS_JSON_LENGTH = 12_000;
+/** 题目正文与答案长度上限（与入库校验一致） */
+export const MAX_ERROR_ITEM_TEXT_LENGTH = 20_000;
+export const MAX_ERROR_ITEM_ANALYSIS_LENGTH = 50_000;
+
+/** 标签名列表：数组形式与字符串 JSON 解析后共用同一上限 */
+export const errorItemTagListSchema = z.array(
+    z.string().trim().min(1).max(MAX_ERROR_ITEM_TAG_LENGTH),
+).max(MAX_ERROR_ITEM_TAGS);
 
 /** PUT /api/error-items/:id 请求体（所有字段可选，前端按需发送） */
 export const updateErrorItemSchema = z.object({
-    knowledgePoints: z.union([z.array(z.string()), z.string()]).nullable().optional(),
+    knowledgePoints: z.union([
+        errorItemTagListSchema,
+        z.string().max(MAX_ERROR_ITEM_TAGS_JSON_LENGTH),
+    ]).nullable().optional(),
     gradeSemester: z.string().nullable().optional(),
     paperLevel: z.string().nullable().optional(),
-    questionText: z.string().optional(),
-    answerText: z.string().optional(),
-    analysis: z.string().optional(),
+    questionText: z.string().max(MAX_ERROR_ITEM_TEXT_LENGTH).optional(),
+    answerText: z.string().max(MAX_ERROR_ITEM_TEXT_LENGTH).optional(),
+    analysis: z.string().max(MAX_ERROR_ITEM_ANALYSIS_LENGTH).optional(),
     subjectId: z.string().optional(),
-    wrongAnswerText: z.string().nullable().optional(),
-    mistakeAnalysis: z.string().nullable().optional(),
+    wrongAnswerText: z.string().max(MAX_ERROR_ITEM_TEXT_LENGTH).nullable().optional(),
+    mistakeAnalysis: z.string().max(MAX_ERROR_ITEM_ANALYSIS_LENGTH).nullable().optional(),
     mistakeStatus: z.string().nullable().optional(),
-    geogebraCommands: z.string().nullable().optional(),
+    geogebraCommands: z.string().max(MAX_GEOGEBRA_COMMANDS_LENGTH).nullable().optional(),
     difficultyStars: z.number().int().min(1).max(5).nullable().optional(),
     questionType: z.string().max(200).nullable().optional(),
     source: z.string().trim().max(200).nullable().optional(),
@@ -26,7 +45,15 @@ export const updateErrorItemSchema = z.object({
         (value) => value === undefined || isValidFigureAlign(value),
         { message: "figureAlign must be left, center, or right" },
     ),
-    figureSource: z.enum(["svg", "image"]).optional(),
+    figureSource: z.enum(["svg", "image", "upload"]).optional(),
+    /** 并发编辑保护：客户端读取时的 updatedAt；服务端已更新则返回 409 */
+    expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+    /** 人工修正后的小问列表；null 表示恢复为整题（旧单问题目） */
+    subQuestions: z.union([
+        z.array(SubQuestionSchema).max(MAX_SUB_QUESTIONS),
+        z.string(),
+        z.null(),
+    ]).optional(),
 });
 
 /** PATCH /api/error-items/:id/notes 请求体 */
@@ -44,6 +71,19 @@ export const batchMoveSchema = z.object({
     ids: z.array(z.string().min(1)).min(1).max(100),
     subjectId: z.string().min(1),
 });
+
+/** POST /api/error-items/batch-update 请求体：至少修改来源、年级学期或知识点标签之一 */
+export const batchUpdateSchema = z.object({
+    ids: z.array(z.string().min(1)).min(1).max(100),
+    source: z.string().trim().max(200).nullable().optional(),
+    gradeSemester: z.string().trim().max(200).nullable().optional(),
+    paperLevel: z.string().trim().min(1).max(200).nullable().optional(),
+    /** 知识点标签名；传入时替换所选错题的全部标签，空数组表示清空 */
+    knowledgePoints: z.array(z.string().trim().min(1).max(200)).max(50).nullable().optional(),
+}).refine(
+    (value) => value.source !== undefined || value.gradeSemester !== undefined || value.paperLevel !== undefined || value.knowledgePoints !== undefined,
+    { message: "source, gradeSemester, paperLevel or knowledgePoints is required" },
+);
 
 /** POST /api/error-items/:id/geogebra 请求体（所有字段可选，后端从 DB fallback） */
 export const geogebraAnalyzeSchema = z.object({

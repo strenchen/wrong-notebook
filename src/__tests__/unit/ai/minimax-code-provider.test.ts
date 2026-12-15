@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     configs: [] as unknown[],
     gradeAnswer: vi.fn(),
+    gradeExamAnswer: vi.fn(),
     analyzeImage: vi.fn(),
     observeCompletions: vi.fn(),
     withAccessToken: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock('@/lib/ai/anthropic-provider', () => ({
             mocks.configs.push(config);
         }
         gradeAnswer = mocks.gradeAnswer;
+        gradeExamAnswer = mocks.gradeExamAnswer;
         analyzeImage = mocks.analyzeImage;
         observeCompletions = mocks.observeCompletions;
     },
@@ -32,7 +34,7 @@ describe('MiniMaxCodeProvider', () => {
         mocks.withAccessToken.mockImplementation((_site: string, fn: (token: string) => Promise<unknown>) => fn('mmoat_token'));
     });
 
-    it('用 Bearer Token 请求中国站的 Anthropic 兼容接口，默认模型 MiniMax-M3.1-Flash', async () => {
+    it('用 Bearer Token 请求中国站的 Anthropic 兼容接口，默认模型 DeepSeek-Flash', async () => {
         mocks.gradeAnswer.mockResolvedValue({ correct: true, reason: '一致' });
         const input = { questionText: 'q', answerText: 'a', userAnswer: 'a' };
 
@@ -41,7 +43,7 @@ describe('MiniMaxCodeProvider', () => {
         expect(mocks.configs).toEqual([{
             authToken: 'mmoat_token',
             baseUrl: 'https://agent.minimax.cn/mavis/api/v1/llm',
-            model: 'MiniMax-M3.1-Flash',
+            model: 'DeepSeek-Flash',
             headers: { 'User-Agent': 'MiniMaxAgent', 'X-Mavis-Agent-Id': 'main' },
         }]);
         expect(mocks.withAccessToken.mock.calls[0][0]).toBe('cn');
@@ -53,7 +55,7 @@ describe('MiniMaxCodeProvider', () => {
         await new MiniMaxCodeProvider(undefined, 'global').gradeAnswer({ questionText: 'q', answerText: 'a', userAnswer: 'a' });
         expect(mocks.configs[0]).toMatchObject({
             baseUrl: 'https://agent.minimax.io/mavis/api/v1/llm',
-            model: 'MiniMax-M3.1-Flash',
+            model: 'DeepSeek-Flash',
         });
         expect(mocks.withAccessToken.mock.calls[0][0]).toBe('global');
     });
@@ -73,6 +75,15 @@ describe('MiniMaxCodeProvider', () => {
         mocks.gradeAnswer.mockRejectedValueOnce(new Error('AI_AUTH_ERROR')).mockResolvedValueOnce({ correct: false });
         await new MiniMaxCodeProvider().gradeAnswer({ questionText: 'q', answerText: 'a', userAnswer: 'b' });
         expect(mocks.configs.map((c) => (c as { authToken: string }).authToken)).toEqual(['old', 'new']);
+    });
+
+    it('试卷逐题批改同样转交给 Anthropic 兼容客户端', async () => {
+        const result = { verdict: 'partial', score: 60, comment: '过程有缺', subResults: [] };
+        mocks.gradeExamAnswer.mockResolvedValue(result);
+        const input = { questionText: 'q', answerText: 'a', imageBase64: 'QUJD' };
+
+        await expect(new MiniMaxCodeProvider().gradeExamAnswer(input)).resolves.toEqual(result);
+        expect(mocks.gradeExamAnswer).toHaveBeenCalledWith(input);
     });
 
     it('补全观察者传给每次创建的 Anthropic 提供商', async () => {

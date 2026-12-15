@@ -11,7 +11,10 @@ const mocks = vi.hoisted(() => ({
     getServerSession: vi.fn(),
     fetch: vi.fn(),
     userFindUnique: vi.fn(),
+    dnsLookup: vi.fn(),
 }));
+
+vi.mock('node:dns/promises', () => ({ lookup: mocks.dnsLookup }));
 
 vi.mock('openai', async () => {
     const { sdkMethod } = await import('../../helpers/sdk-response');
@@ -41,20 +44,25 @@ import { POST as testConnection } from '@/app/api/ai/test/route';
 
 // 各渠道的默认 OpenAI 兼容地址与模型
 const EXPECTED: Record<VendorProviderId, { baseUrl: string; model: string }> = {
-    minimax: { baseUrl: 'https://api.minimax.cn/v1', model: 'MiniMax-M3.1-Flash' },
-    glm: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flash' },
-    deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
+    minimax: { baseUrl: 'https://api.minimax.cn/v1', model: 'DeepSeek-Flash' },
+    glm: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.4' },
+    deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
     kimi: { baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.1-pro' },
-    qwen: { baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', model: 'qwen3.8-max' },
-    stepfun: { baseUrl: 'https://api.stepfun.com/step_plan/v1', model: 'step-5-preview' },
+    qwen: { baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', model: 'qwen4-max' },
+    stepfun: { baseUrl: 'https://api.stepfun.com/step_plan/v1', model: 'step-5' },
+    mimo: { baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.6-pro' },
+    hunyuan: { baseUrl: 'https://tokenhub.tencentmaas.com/v1', model: 'hy4' },
+    qianfan: { baseUrl: 'https://qianfan.baidubce.com/v2', model: 'ernie-5.1' },
     volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-evolving' },
     'volcengine-agent': { baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3', model: 'doubao-seed-evolving' },
     'volcengine-coding': { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'doubao-seed-evolving' },
     'volcengine-free': { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-evolving' },
     siliconflow: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'THUDM/GLM-Z1-9B-0414' },
-    'siliconflow-global': { baseUrl: 'https://api.siliconflow.com/v1', model: 'Qwen/Qwen2.5-VL-7B-Instruct' },
+    'siliconflow-global': { baseUrl: 'https://api.siliconflow.com/v1', model: 'Qwen/Qwen3-VL-8B-Instruct' },
     ollama: { baseUrl: 'http://localhost:11434/v1', model: 'qwen3-vl:8b' },
-    'openai-responses': { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.1-sol' },
+    'openai-responses': { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' },
+    xai: { baseUrl: 'https://api.x.ai/v1', model: 'grok-4.7' },
+    openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'openrouter/auto' },
 };
 
 const adminSession = { user: { id: 'admin-1', email: 'admin@localhost', role: 'admin' }, expires: '2099-01-01' };
@@ -92,6 +100,7 @@ describe.each(VENDOR_PROVIDER_IDS.filter((id) => id !== 'openai-responses'))('%s
         mocks.openaiOptions.length = 0;
         mocks.getServerSession.mockResolvedValue(adminSession);
         mocks.userFindUnique.mockResolvedValue({ id: 'admin-1', role: 'admin' });
+        mocks.dnsLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
     });
 
     it('默认使用官方地址与最新模型', () => {
@@ -131,7 +140,13 @@ describe.each(VENDOR_PROVIDER_IDS.filter((id) => id !== 'openai-responses'))('%s
         const body = await response.json();
 
         expect(mocks.fetch.mock.calls[0][0]).toBe(`${EXPECTED[id].baseUrl}/models`);
-        expect(body.models).toEqual([{ id: EXPECTED[id].model, name: EXPECTED[id].model, owned_by: id }]);
+        expect(body.models).toHaveLength(1);
+        expect(body.models[0]).toMatchObject({ id: EXPECTED[id].model, name: EXPECTED[id].model, owned_by: id, thinking: expect.any(Boolean) });
+        if (body.models[0].thinking) {
+            expect(body.models[0].thinkingLevels.length).toBeGreaterThan(0);
+        } else {
+            expect(body.models[0]).not.toHaveProperty('thinkingLevels');
+        }
     });
 
     it('连接测试未填写模型时报告默认模型', async () => {

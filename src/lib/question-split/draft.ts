@@ -59,6 +59,10 @@ export const draftItemSchema = z.object({
     selected: z.boolean(),
     regions: z.array(draftRegionSchema).max(MAX_ITEM_REGIONS),
     hasFigure: z.boolean(),
+    /** 图片/多页分题识别到明显错题批改痕迹；旧草稿没有此字段 */
+    hasMistakeMark: z.boolean().optional(),
+    /** 图片/多页分题识别为听力题；旧草稿没有此字段 */
+    isListening: z.boolean().optional(),
     flags: z.array(z.enum(DRAFT_ITEM_FLAGS)).max(DRAFT_ITEM_FLAGS.length),
     /** 待确认的 AI 修正建议（只用于文字批次）；旧草稿没有此字段 */
     fix: draftTextFixSchema.nullish(),
@@ -74,6 +78,10 @@ export const draftItemSchema = z.object({
     questionType: z.string().max(200).nullish(),
     /** 学生的错误作答；旧草稿没有此字段 */
     wrongAnswer: z.string().max(MAX_DRAFT_TEXT_LENGTH).nullish(),
+    /** 学科名称（选填，题库文件自带时保留）；旧草稿没有此字段 */
+    subject: z.string().trim().max(100).nullish(),
+    /** 年级学期（选填，题库文件自带时保留）；旧草稿没有此字段 */
+    gradeSemester: z.string().trim().max(100).nullish(),
     /** 错题来源（选填）；旧草稿没有此字段 */
     source: z.string().trim().max(200).nullish(),
     /** 题目原图；旧草稿没有此字段 */
@@ -89,6 +97,8 @@ export const batchDraftSchema = z.object({
     items: z.array(draftItemSchema).max(MAX_SPLIT_QUESTIONS),
     ignored: z.array(z.string().max(MAX_DRAFT_TEXT_LENGTH)).max(200),
     warnings: z.array(z.enum(DRAFT_WARNINGS)).max(DRAFT_WARNINGS.length),
+    /** 批次级统一来源（选填）；开始解析时写入尚无来源的题目，旧草稿没有此字段 */
+    source: z.string().trim().max(200).nullish(),
 }).superRefine((draft, context) => {
     const keys = new Set<string>();
     for (const item of draft.items) {
@@ -135,13 +145,29 @@ export function draftFromTextSplit(questions: SplitTextQuestion[], ignored: stri
     return { items, ignored: ignored.slice(0, 200), warnings: overflow > 0 || questions.length > MAX_SPLIT_QUESTIONS ? ['tooMany'] : [] };
 }
 
+/** 只记录批次级来源，不改动各题已有来源；旧草稿没有此字段时补 null */
+export function setBatchSource(draft: BatchDraft, source: string | null | undefined): BatchDraft {
+    return { ...draft, source: source?.trim() || null };
+}
+
 /** 批次级来源填入尚无来源的题目；已有来源（用户逐题修改）保持不变 */
 export function applyDraftSource(draft: BatchDraft, source: string | null | undefined): BatchDraft {
     const value = source?.trim();
     if (!value) return draft;
     return {
         ...draft,
+        source: value,
         items: draft.items.map((item) => (item.source?.trim() ? item : { ...item, source: value })),
+    };
+}
+
+/** 把批次级来源应用到全部题目：覆盖每题已有来源，来源为空时清空 */
+export function applyDraftSourceToAll(draft: BatchDraft, source: string | null | undefined): BatchDraft {
+    const value = source?.trim() || null;
+    return {
+        ...draft,
+        source: value,
+        items: draft.items.map((item) => ({ ...item, source: value })),
     };
 }
 

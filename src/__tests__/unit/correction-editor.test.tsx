@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -145,6 +146,24 @@ describe('校对页的默认卷别与手工覆盖', () => {
         await clickButton(translations.zh.editor.reanswer);
         await act(async () => {}); // 等待 setData 生效
         expect(paperSelect().value).toBe('group-other');
+    });
+
+    it('传入放弃回调后显示「放弃此题」，点击后调用回调', async () => {
+        const onDiscard = vi.fn();
+        await act(async () => root.render(
+            <LanguageProvider><CorrectionEditor
+                initialData={{
+                    questionText: '求和', answerText: '4', analysis: '解析', subject: '数学', knowledgePoints: [], requiresImage: false,
+                    wrongAnswerText: '', mistakeAnalysis: '', mistakeStatus: 'unknown',
+                }}
+                initialSubjectId="math"
+                onSave={onSave}
+                onCancel={() => undefined}
+                onDiscard={onDiscard}
+            /></LanguageProvider>,
+        ));
+        await clickButton(translations.zh.editor.discard);
+        expect(onDiscard).toHaveBeenCalledTimes(1);
     });
 
     it('传入配图工具后可去掉配图，保存时生效', async () => {

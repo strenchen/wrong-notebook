@@ -38,7 +38,7 @@ import { parsedQuestionToSavePayload } from "@/lib/question/parsed-question-payl
 import { runSerializedTransaction, serializeWrite } from "@/lib/db-write-queue";
 import { prisma } from "@/lib/prisma";
 import { mapAnalysisError, parseImageDataUrl, splitQuestionsForUser } from "@/lib/question/question-analysis";
-import { applyDraftSource, batchDraftSchema, draftFromTextSplit, draftImageSchema, MAX_DRAFT_TEXT_LENGTH, MAX_ITEM_KNOWLEDGE_POINTS, newItemKey, readyItems } from "@/lib/question-split/draft";
+import { applyDraftSource, batchDraftSchema, draftFromTextSplit, draftImageSchema, MAX_DRAFT_TEXT_LENGTH, MAX_ITEM_KNOWLEDGE_POINTS, newItemKey, readyItems, setBatchSource } from "@/lib/question-split/draft";
 import type { BatchDraft, DraftItem } from "@/lib/question-split/draft";
 import { compactLines, composeQuestionInput, MAX_SPLIT_QUESTIONS, MAX_SPLIT_TEXT_LENGTH, splitQuestionText } from "@/lib/question-split/text";
 import { normalizeQuestionType } from "@/lib/question/question-type";
@@ -77,6 +77,9 @@ const structuredItemSchema = z.object({
     difficultyStars: z.number().int().min(1).max(5).nullish(),
     wrongAnswer: z.string().max(MAX_DRAFT_TEXT_LENGTH).nullish(),
     questionType: z.string().max(100).nullish(),
+    subject: z.string().trim().max(100).nullish(),
+    gradeSemester: z.string().trim().max(100).nullish(),
+    source: z.string().trim().max(200).nullish(),
     /** 题目原图 data URL（Word 内嵌图片或 JSON images 合成）；由草稿 schema 校验 */
     image: draftImageSchema.nullish(),
 }).strip();
@@ -271,6 +274,8 @@ function draftFromSplit(result: Awaited<ReturnType<typeof splitQuestionsForUser>
                 selected: source === 'image' ? question.text.trim().length > 0 && question.regions.length > 0 : question.text.trim().length > 0,
                 regions: question.regions,
                 hasFigure: question.hasFigure,
+                ...(question.hasMistakeMark ? { hasMistakeMark: true } : {}),
+                ...(question.isListening ? { isListening: true } : {}),
                 flags: question.flags,
             };
         }),
@@ -416,6 +421,9 @@ export async function createImportBatch(user: User, raw: unknown): Promise<Creat
                     difficultyStars: item.difficultyStars ?? null,
                     wrongAnswer: item.wrongAnswer?.slice(0, MAX_DRAFT_TEXT_LENGTH) || null,
                     questionType: normalizeQuestionType(item.questionType),
+                    subject: item.subject?.trim().slice(0, 100) || null,
+                    gradeSemester: item.gradeSemester?.trim().slice(0, 100) || null,
+                    source: item.source?.trim().slice(0, 200) || null,
                     image: item.image ?? null,
                 };
             }),
@@ -429,7 +437,8 @@ export async function createImportBatch(user: User, raw: unknown): Promise<Creat
         draft = draftFromTextSplit(split.questions, split.ignored, split.overflow);
     }
 
-    draft = draft ? applyDraftSource(draft, input.questionSource) : draft;
+    // 来源先记在批次上，开始解析时统一写入尚无来源的题，避免逐字输入时覆盖用户已填的来源
+    draft = draft ? setBatchSource(draft, input.questionSource) : draft;
 
     const id = randomUUID().replace(/-/g, '');
     const release = splitter === 'ai' ? register(id) : () => undefined;
@@ -538,7 +547,9 @@ export async function startImportBatch(user: User, id: string, raw: unknown): Pr
     if (batch.status === 'started') return NextResponse.json({ batch: toDetail(batch), alreadyStarted: true });
     if (batch.status !== 'draft') return conflict('IMPORT_BATCH_NOT_EDITABLE', batch);
     if (batch.version !== parsed.data.version) return conflict('IMPORT_BATCH_VERSION_CONFLICT', batch);
-    const draft = parseDraft(batch.draft);
+    const parsedDraft = parseDraft(batch.draft);
+    // 开始前把批次统一来源写入尚无来源的题；逐题单独设置优先
+    const draft = parsedDraft ? applyDraftSource(parsedDraft, parsedDraft.source) : null;
     const source = batch.source as ImportBatchSource;
     const items = draft ? readyItems(draft, source) : [];
     if (items.length === 0) return validationError('IMPORT_BATCH_EMPTY');
@@ -699,6 +710,7 @@ async function startWithDraftResults(
                         // 图片批次（扫描版 PDF）的裁片作为题目原图保存；文字批次用草稿中的原图
                         imageData: cropImages?.get(item.key)?.imageBase64 ?? item.image ?? '',
                         inputText: null,
+                        source: item.source?.trim() || null,
                         result: JSON.stringify(result),
                         batchId: batch.id,
                         batchItemKey: item.key,

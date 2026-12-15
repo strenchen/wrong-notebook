@@ -64,6 +64,7 @@ vi.mock('@/lib/mastery', async (importOriginal) => ({
 import { GET as LIST } from '@/app/api/import-tasks/route';
 import { POST as CREATE } from '@/app/api/import-batches/route';
 import { DELETE as DISCARD, GET as GET_BATCH, PATCH } from '@/app/api/import-batches/[id]/route';
+import { DELETE as DISCARD_TASK } from '@/app/api/import-tasks/[id]/route';
 import { POST as START } from '@/app/api/import-batches/[id]/start/route';
 import { POST as RETRY } from '@/app/api/import-batches/[id]/retry/route';
 import { POST as CONFIRM_ALL } from '@/app/api/import-batches/[id]/confirm-all/route';
@@ -355,6 +356,21 @@ describe('文字多题批次', () => {
         expect(items.map((item) => item.source)).toEqual(['期中数学试卷', '期中数学试卷']);
     });
 
+    it('在预览页设置统一来源后开始解析，只写入尚无来源的题，逐题来源优先', async () => {
+        const { batch } = await create({ source: 'text', text: '1．计算 1 + 1。\n2．计算 2 + 2。', targetSubjectId: 'math' });
+        const draft = structuredClone(batch.draft);
+        draft.source = '期末数学试卷';
+        draft.items[0].source = '单独来源';
+        const saved = await PATCH(json({ version: batch.version, draft }, 'PATCH'), params(batch.id));
+        expect(saved.status).toBe(200);
+        const { batch: updated } = await saved.json();
+
+        await start(batch.id, { version: updated.version });
+        await waitForImportBatchTasksForTest(batch.id);
+        const items = await savedItemsInDraftOrder(batch.id);
+        expect(items.map((item) => item.source)).toEqual(['单独来源', '期末数学试卷']);
+    });
+
     it('公共材料只作用于所属题组，解析时拼在题干前', async () => {
         const text = '1．计算 1 + 1。\n\n阅读下面的材料，回答 2～3 题。\n某商店上午卖出 30 件，下午卖出 45 件。\n2．全天卖出多少件？\n3．下午比上午多卖多少件？\n4．计算 9 - 3。';
         const { batch } = await create({ source: 'text', text, targetSubjectId: 'math' });
@@ -389,6 +405,32 @@ describe('文字多题批次', () => {
 
         expect((await READ(json({}), params(batch.id))).status).toBe(200);
         expect((await getBatch(batch.id)).batch.unread).toBe(false);
+    });
+
+    it('批次中的待校对题可逐题放弃：删除该题任务，其余题与批次保留，已入库的错题不受影响', async () => {
+        await database.user.update({ where: { id: 'user-1' }, data: { confirmBeforeImport: true } });
+        const { batch } = await create({ source: 'text', text: '1．计算 1 + 1。\n2．计算 2 + 2。\n3．计算 3 + 3。' });
+        await start(batch.id, { version: batch.version });
+        await waitForImportBatchTasksForTest(batch.id);
+        let { batch: current } = await getBatch(batch.id);
+        expect(current).toMatchObject({ phase: 'attention', counts: { total: 3, review: 3, saved: 0 } });
+
+        const first = current.tasks[0];
+        expect((await DISCARD_TASK(json({}, 'DELETE'), params(first.id))).status).toBe(200);
+        ({ batch: current } = await getBatch(batch.id));
+        expect(current).toMatchObject({ phase: 'attention', counts: { total: 2, review: 2, saved: 0 } });
+        expect(current.tasks.map((task: { id: string }) => task.id)).not.toContain(first.id);
+        expect(await database.importTask.count({ where: { batchId: batch.id } })).toBe(2);
+        expect(await database.errorItem.count()).toBe(0);
+
+        // 放弃最后一道后批次保留（已完成），仍未入库
+        for (const task of current.tasks) {
+            expect((await DISCARD_TASK(json({}, 'DELETE'), params(task.id))).status).toBe(200);
+        }
+        ({ batch: current } = await getBatch(batch.id));
+        expect(current).toMatchObject({ phase: 'done', counts: { total: 0, review: 0, saved: 0 } });
+        expect(await database.importTask.count({ where: { batchId: batch.id } })).toBe(0);
+        expect(await database.errorItem.count()).toBe(0);
     });
 
     it('AI 分题：只按行号取原文，模型改写或越界的范围不采用，未归入的行列为未计入内容', async () => {
